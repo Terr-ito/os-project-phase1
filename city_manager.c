@@ -10,16 +10,130 @@
 
 #include "city_manager.h"
 
-// Helper to clear standard input buffer after using scanf
+// ----------------------
+// ----- AI Filter ------
+// ----------------------
+
+int parse_condition(const char *input, char *field, char *op, char *value) {
+    // Array of supported operators. Order matters! 
+    // Check two-character operators (>=, <=, ==) before single-character (>, <)
+    const char *operators[] = {"==", ">=", "<=", ">", "<"};
+    int num_ops = 5;
+
+    for (int i = 0; i < num_ops; i++) {
+        // strstr finds the first occurrence of the operator in the input string
+        char *pos = strstr(input, operators[i]);
+        if (pos != NULL) {
+            // 1. Extract the field (everything before the operator)
+            int field_len = pos - input;
+            strncpy(field, input, field_len);
+            field[field_len] = '\0'; // Null-terminate
+
+            // 2. Extract the operator
+            strcpy(op, operators[i]);
+
+            // 3. Extract the value (everything after the operator)
+            strcpy(value, pos + strlen(operators[i]));
+
+            return 1; // Parse successful
+        }
+    }
+    
+    return 0; // Failed to find a valid operator
+}
+
+int match_condition(Report *r, const char *field, const char *op, const char *value) {
+    // String matching for Category
+    if (strcmp(field, "category") == 0) {
+        if (strcmp(op, "==") == 0) return strcmp(r->category, value) == 0;
+        return 0; // Categories only support exact matches (==)
+    }
+    // Numeric matching for Severity
+    else if (strcmp(field, "severity") == 0) {
+        int val = atoi(value);
+        if (strcmp(op, "==") == 0) return r->severity == val;
+        if (strcmp(op, ">=") == 0) return r->severity >= val;
+        if (strcmp(op, "<=") == 0) return r->severity <= val;
+        if (strcmp(op, ">")  == 0) return r->severity > val;
+        if (strcmp(op, "<")  == 0) return r->severity < val;
+    }
+    // Numeric matching for ID
+    else if (strcmp(field, "id") == 0) {
+        int val = atoi(value);
+        if (strcmp(op, "==") == 0) return r->id == val;
+        if (strcmp(op, ">=") == 0) return r->id >= val;
+        if (strcmp(op, "<=") == 0) return r->id <= val;
+        if (strcmp(op, ">")  == 0) return r->id > val;
+        if (strcmp(op, "<")  == 0) return r->id < val;
+    }
+    
+    return 0; // Unknown field or unsupported operator
+}
+
+void filter_reports(const char *district, const char *role, const char *condition) {
+    char path[512];
+    snprintf(path, sizeof(path), "%s/reports.dat", district);
+
+    // 1. Check read permissions
+    check_permissions(path, role, 1, 0, 0);
+
+    // 2. Parse the condition argument
+    char field[32], op[4], value[64];
+    if (!parse_condition(condition, field, op, value)) {
+        fprintf(stderr, "Error: Invalid filter condition format '%s'.\n", condition);
+        fprintf(stderr, "Use format: field operator value (e.g., severity>=2)\n");
+        return;
+    }
+
+    // 3. Open the binary file
+    int fd = open(path, O_RDONLY);
+    if (fd == -1) {
+        perror("Error opening reports.dat");
+        return;
+    }
+
+    Report r;
+    int total_count = 0;
+    int match_count = 0;
+
+    printf("\n--- FILTER RESULTS FOR: %s %s %s ---\n", field, op, value);
+
+    // 4. Iterate through reports and match
+    while (read(fd, &r, sizeof(Report)) == sizeof(Report)) {
+        total_count++;
+        
+        if (match_condition(&r, field, op, value)) {
+            char rep_time[64];
+            struct tm *rep_tm = localtime(&r.timestamp);
+            strftime(rep_time, sizeof(rep_time), "%Y-%m-%d %H:%M:%S", rep_tm);
+
+            printf("ID: %d | Inspector: %s\n", r.id, r.inspector);
+            printf("Category: %s | Severity: %d\n", r.category, r.severity);
+            printf("Location: X: %.2f, Y: %.2f\n", r.latitude, r.longitude);
+            printf("Time: %s\n", rep_time);
+            printf("Description: %s\n", r.description);
+            printf("--------------------------------------------------\n");
+            
+            match_count++;
+        }
+    }
+
+    close(fd);
+
+    printf("Matched %d out of %d reports in district '%s'.\n", match_count, total_count, district);
+}
+
+// ----------------------
+// ----- Functions ------
+// ----------------------
+
 void clear_input_buffer() {
     int c;
     while ((c = getchar()) != '\n' && c != EOF);
 }
 
-// Helper to convert permission bits to a string like "rw-rw-r--" [cite: 93]
-// Students must write the bit-to-symbol conversion themselves [cite: 38]
 void mode_to_string(mode_t mode, char *str) {
-    strcpy(str, "---------"); // Initialize with dashes
+    strcpy(str, "---------");
 
     if (mode & S_IRUSR) str[0] = 'r';
     if (mode & S_IWUSR) str[1] = 'w';
@@ -35,8 +149,7 @@ void mode_to_string(mode_t mode, char *str) {
 }
 
 void update_threshold(const char *district, const char *role, const char *user, const char *value) {
-    // 1. Explicit Role Check
-    // The spec explicitly states this is a "Manager role only" command[cite: 47].
+    // 1. Manager Role Check
     if (strcmp(role, "manager") != 0) {
         fprintf(stderr, "Error: Only managers can update the threshold.\n");
         return;
@@ -45,8 +158,7 @@ void update_threshold(const char *district, const char *role, const char *user, 
     char path[512];
     snprintf(path, sizeof(path), "%s/district.cfg", district);
 
-    // 2. Strict Permission Check
-    // "Before writing, call stat() on district.cfg and verify the permission bits match 640"[cite: 48].
+    // 2. Permission Check
     struct stat file_stat;
     if (stat(path, &file_stat) == -1) {
         perror("Error: stat() failed on district.cfg");
@@ -56,7 +168,7 @@ void update_threshold(const char *district, const char *role, const char *user, 
     // Mask with 0777 to isolate only the 9 permission bits (rwxrwxrwx)
     mode_t current_perms = file_stat.st_mode & 0777;
     
-    // "if someone has changed them, refuse and print a diagnostic"[cite: 49].
+    // If someone has changed them, refuse and print a diagnostic
     if (current_perms != 0640) {
         fprintf(stderr, "Diagnostic: Permissions for district.cfg have been altered (current: %03o, expected: 640). Refusing update.\n", current_perms);
         return;
@@ -85,8 +197,7 @@ void update_threshold(const char *district, const char *role, const char *user, 
 }
 
 void remove_record(const char *district, const char *role, const char *user, int report_id) {
-    // 1. Explicit Role Check
-    // The spec explicitly states this is a "Manager role only" command[cite: 45].
+    // 1. Manager Role Check
     if (strcmp(role, "manager") != 0) {
         fprintf(stderr, "Error: Only managers can remove reports.\n");
         return;
@@ -105,7 +216,7 @@ void remove_record(const char *district, const char *role, const char *user, int
         return;
     }
 
-    // 3. Get file size before removal (as requested by the hint )
+    // 3. Get file size before removal
     struct stat file_stat;
     if (fstat(fd, &file_stat) == -1) {
         perror("Error getting file size");
@@ -134,7 +245,7 @@ void remove_record(const char *district, const char *role, const char *user, int
         return;
     }
 
-    // 5. Shift subsequent records one position earlier [cite: 46]
+    // 5. Shift subsequent records one position earlier
     off_t read_offset = target_offset + sizeof(Report);
     off_t write_offset = target_offset;
 
@@ -143,7 +254,8 @@ void remove_record(const char *district, const char *role, const char *user, int
         lseek(fd, read_offset, SEEK_SET);
         if (read(fd, &r, sizeof(Report)) != sizeof(Report)) break;
 
-        // Move back to the empty slot and write it [cite: 46]
+        r.id -= 1;
+        // Move back to the empty slot and write it
         lseek(fd, write_offset, SEEK_SET);
         if (write(fd, &r, sizeof(Report)) != sizeof(Report)) {
             perror("Error shifting record");
@@ -155,7 +267,7 @@ void remove_record(const char *district, const char *role, const char *user, int
         write_offset += sizeof(Report);
     }
 
-    // 6. Truncate the file to chop off the duplicated last record [cite: 46]
+    // 6. Truncate the file to chop off the duplicated last record
     off_t new_size = original_size - sizeof(Report);
     if (ftruncate(fd, new_size) == -1) {
         perror("Error truncating file");
@@ -177,7 +289,7 @@ void view_report(const char *district, const char *role, int report_id) {
     char path[512];
     snprintf(path, sizeof(path), "%s/reports.dat", district);
 
-    // 1. Check read permissions. Both roles may view reports[cite: 44].
+    // 1. Check read permissions. Both roles may view reports
     check_permissions(path, role, 1, 0, 0);
 
     // 2. Open the binary file for reading
@@ -187,7 +299,7 @@ void view_report(const char *district, const char *role, int report_id) {
         return;
     }
 
-    // 3. Jump straight to the specific record using lseek() [cite: 46, 242, 243]
+    // 3. Jump straight to the specific record using lseek()
     off_t offset = (off_t)report_id * sizeof(Report);
     if (lseek(fd, offset, SEEK_SET) == -1) {
         perror("Error seeking to record position");
@@ -210,7 +322,7 @@ void view_report(const char *district, const char *role, int report_id) {
         struct tm *rep_tm = localtime(&r.timestamp);
         strftime(rep_time, sizeof(rep_time), "%Y-%m-%d %H:%M:%S", rep_tm);
 
-        // Print the full details [cite: 44]
+        // Print the full details
         printf("\n--- REPORT %d DETAILS ---\n", report_id);
         printf("Inspector: %s\n", r.inspector);
         printf("Category: %s | Severity: %d\n", r.category, r.severity);
@@ -231,10 +343,10 @@ void list_reports(const char *district, const char *role) {
     char path[512];
     snprintf(path, sizeof(path), "%s/reports.dat", district);
 
-    // 1. Check read permissions. Both roles may read reports.dat [cite: 32]
+    // 1. Check read permissions. Both roles may read reports.dat
     check_permissions(path, role, 1, 0, 0);
 
-    // 2. Get file stats to print the required header [cite: 37]
+    // 2. Get file stats to print the required header
     struct stat file_stat;
     if (stat(path, &file_stat) == -1) {
         perror("Error stating reports.dat");
@@ -249,7 +361,7 @@ void list_reports(const char *district, const char *role) {
     struct tm *tm_info = localtime(&file_stat.st_mtime);
     strftime(time_str, sizeof(time_str), "%Y-%m-%d %H:%M:%S", tm_info);
 
-    // The list command must always print the current permission bits, file size, and last modification time [cite: 37]
+    // The list command must print the current permission bits, file size, and last modification time
     printf("\n--- FILE INFO ---\n");
     printf("Permissions : %s\n", perms);
     printf("Size        : %lld bytes\n", (long long)file_stat.st_size);
@@ -290,14 +402,11 @@ void list_reports(const char *district, const char *role) {
     }
 }
 
-// Function to handle logging
 void log_action(const char *district, const char *role, const char *user, const char *action) {
     char path[512];
     snprintf(path, sizeof(path), "%s/logged_district", district);
 
     // Check if the role has write access before writing.
-    // The spec states: "Anyone may read; only the manager role may write"
-    // It also specifies: "before writing to logged_district as an inspector, detect the restriction and refuse"
     struct stat file_stat;
     if (stat(path, &file_stat) == 0) {
         mode_t mode = file_stat.st_mode;
@@ -327,7 +436,6 @@ void add_report(const char *district, const char *role, const char *user) {
     snprintf(path, sizeof(path), "%s/reports.dat", district);
 
     // 1. Check write permissions for reports.dat
-    // Both roles may add reports[cite: 40].
     check_permissions(path, role, 0, 1, 0);
 
     // 2. Determine Report ID based on file size
@@ -339,7 +447,7 @@ void add_report(const char *district, const char *role, const char *user) {
 
     // 3. Initialize the Report struct
     Report new_report;
-    // memset is crucial here to zero out any padding bytes so garbage data isn't written to disk
+    // memset to zero out any padding bytes so garbage data isn't written to disk
     memset(&new_report, 0, sizeof(Report)); 
     
     new_report.id = next_id;
@@ -347,7 +455,7 @@ void add_report(const char *district, const char *role, const char *user) {
     // The inspector name field is taken from the --user argument
     strncpy(new_report.inspector, user, INSPECTOR_LEN - 1);
 
-    // 4. Prompt user for missing data matching the project's output format [cite: 139-143]
+    // 4. Prompt user for missing data matching the project's output format
     printf("X: ");
     scanf("%f", &new_report.latitude);
     
@@ -387,27 +495,18 @@ void add_report(const char *district, const char *role, const char *user) {
     printf("Report added successfully.\n");
 }
 
-/* * check_permissions validates access before a role-restricted operation.
- * Parameters:
- * - filepath: Path to the file being checked
- * - role: "manager" or "inspector"
- * - req_read, req_write, req_exec: Pass 1 if the operation requires that permission, 0 otherwise.
- */
 void check_permissions(const char *filepath, const char *role, int req_read, int req_write, int req_exec) {
     struct stat file_stat;
 
-    // Call stat() on the relevant file to extract the permission bits
+    // Extract permission bits
     if (stat(filepath, &file_stat) == -1) {
         perror("Error: stat() failed");
         exit(1);
     }
-
     mode_t mode = file_stat.st_mode;
     int has_access = 1;
 
     // Check permissions based on the role. 
-    // Managers are owner users; inspectors are users in the group
-    // Isolate bits using macros like S_IRUSR and S_IWGRP instead of comparing the entire mode word
     if (strcmp(role, "manager") == 0) {
         if (req_read  && !(mode & S_IRUSR)) has_access = 0;
         if (req_write && !(mode & S_IWUSR)) has_access = 0;
@@ -423,7 +522,7 @@ void check_permissions(const char *filepath, const char *role, int req_read, int
         exit(1);
     }
 
-    // Print a clear error and abort if the declared role does not have the required access [cite: 34]
+    // Print an error and abort if the role does not have the required access
     if (!has_access) {
         fprintf(stderr, "Access Denied: Role '%s' lacks required permissions for %s.\n", role, filepath);
         exit(1);
@@ -432,11 +531,10 @@ void check_permissions(const char *filepath, const char *role, int req_read, int
 
 // Helper to create a file and set permissions explicitly
 void create_file_with_perms(const char *filepath, mode_t mode) {
-    // Open with O_CREAT to create the file if it doesn't exist. O_APPEND|O_RDWR is safe for initialization.
     int fd = open(filepath, O_CREAT | O_RDWR | O_APPEND, mode);
     if (fd != -1) {
         close(fd);
-        // The program must set these permissions explicitly with chmod() when creating each file[cite: 33].
+        // The program must set these permissions explicitly with chmod() when creating each file
         if (chmod(filepath, mode) != 0) {
             perror("chmod failed");
         }
@@ -456,7 +554,7 @@ void init_district(const char *district) {
             exit(1);
         }
     }
-    // Set permissions explicitly just in case it was created without the exact bits [cite: 33]
+    // Set permissions explicitly just in case it was created without the exact bits
     chmod(district, 0750);
 
     // 2. Initialize reports.dat
@@ -483,7 +581,10 @@ void init_district(const char *district) {
     }
 }
 
+// ----------------------
 // --- Main Execution ---
+// ----------------------
+
 int main(int argc, char *argv[]) {
     // 1. Verify Struct Size
     if (sizeof(Report) != 208) {
@@ -491,13 +592,12 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    // Variables to store our parsed arguments
+    // Variables to store parsed arguments
     char *role = NULL;
     char *user = "Unknown";
     char *command = NULL;
     char *district = NULL;
-    char *extra_arg1 = NULL; // For report_id or threshold value
-    char *extra_arg2 = NULL; // For filter conditions
+    char *extra_arg1 = NULL; // For report_id / threshold value / filter
 
     // 2. Parse Command-Line Arguments
     for (int i = 1; i < argc; i++) {
@@ -506,8 +606,8 @@ int main(int argc, char *argv[]) {
         } else if (strcmp(argv[i], "--user") == 0 && i + 1 < argc) {
             user = argv[++i];
         } else if (strncmp(argv[i], "--", 2) == 0) {
-            // Identify action commands (--add, --list, --remove_report, etc.)
-            command = argv[i] + 2; // Read past the "--" prefix
+            // Identify action commands
+            command = argv[i] + 2; // Read past "--"
             
             // District
             if (i + 1 < argc) {
@@ -517,9 +617,6 @@ int main(int argc, char *argv[]) {
             // Check for trailing arguments
             if (i + 1 < argc && strncmp(argv[i+1], "--", 2) != 0) {
                 extra_arg1 = argv[++i];
-            }
-            if (i + 1 < argc && strncmp(argv[i+1], "--", 2) != 0) {
-                extra_arg2 = argv[++i]; 
             }
         }
     }
@@ -572,7 +669,7 @@ int main(int argc, char *argv[]) {
             return 1;
         }
         printf("Executing FILTER for district: %s, Condition: %s\n", district, extra_arg1);
-        // filter_reports(district, role, extra_arg1);
+        filter_reports(district, role, extra_arg1);
         
     } else {
         fprintf(stderr, "Error: Unknown command '%s'.\n", command);
