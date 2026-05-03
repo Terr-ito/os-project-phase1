@@ -1,3 +1,6 @@
+// gcc -Wall city_manager.c -o city_manager
+// city_manager --role manager --user alice --add downtown
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7,6 +10,9 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <signal.h>
 
 #include "city_manager.h"
 
@@ -148,6 +154,46 @@ void mode_to_string(mode_t mode, char *str) {
     if (mode & S_IXOTH) str[8] = 'x';
 }
 
+void notify_monitor(const char *district, int report_id) {
+    // 1. Determine the log file path for this specific report
+    char log_path[512];
+    snprintf(log_path, sizeof(log_path), "%s/logged_district", district);
+
+    // Open the report's log file in append mode
+    FILE *log_file = fopen(log_path, "a");
+    if (log_file == NULL) {
+        perror("Error opening report log file for monitor notification");
+        return;
+    }
+
+    // 2. Attempt to read the monitor's PID
+    FILE *pid_file = fopen(".monitor_pid", "r");
+    if (pid_file == NULL) {
+        fprintf(log_file, "Monitor Notification: FAILED (Monitor PID file not found. Monitor could not be informed.)\n");
+        fclose(log_file);
+        return;
+    }
+
+    pid_t monitor_pid;
+    if (fscanf(pid_file, "%d", &monitor_pid) != 1) {
+        // File exists but is empty or corrupted
+        fprintf(log_file, "Monitor Notification: FAILED (Invalid or missing PID in .monitor_pid. Monitor could not be informed.)\n");
+        fclose(pid_file);
+        fclose(log_file);
+        return;
+    }
+    fclose(pid_file);
+
+    // 3. Send the SIGUSR1 signal to the monitor process
+    if (kill(monitor_pid, SIGUSR1) == 0) {
+        fprintf(log_file, "Monitor Notification: SUCCESS (Notified monitor process PID %d).\n", monitor_pid);
+    } else {
+        fprintf(log_file, "Monitor Notification: FAILED (Signal rejected or process %d dead. Monitor could not be informed.)\n", monitor_pid);
+    }
+
+    fclose(log_file);
+}
+
 void update_threshold(const char *district, const char *role, const char *user, const char *value) {
     // 1. Manager Role Check
     if (strcmp(role, "manager") != 0) {
@@ -194,6 +240,44 @@ void update_threshold(const char *district, const char *role, const char *user, 
 
     // 4. Log the action
     log_action(district, role, user, "update_threshold");
+}
+
+void remove_district(const char *district, const char *role, const char *user) {
+    // 1. Manager Role Check
+    if (strcmp(role, "manager") != 0) {
+        printf("Error: Only managers can remove districts.\n");
+        return;
+    }
+
+    // 2. Unlink Symbolic Link
+    char sympath[512];
+    snprintf(sympath, sizeof(sympath), "active_reports-%s", district);
+    unlink(sympath);
+
+    // 3. Create Child Process
+    pid_t pid = fork();
+    
+    if(pid < 0) {
+        printf("Error: Failed to create child process.\n");
+        return;
+    }
+    if(pid == 0) {
+        // 4. Delete District
+        execlp("rm", "rm", "-rf", district, NULL);
+        printf("Error: execlp() failed.\n");
+        exit(1);
+    }
+
+    // 5. Confirm child process exited normally
+    int status;  
+    waitpid(pid, &status, 0); 
+        
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+        printf("District '%s' and all its contents were successfully deleted.\n", district);
+    } 
+    else {
+        printf("Error: Failed to completely delete district '%s'.\n", district);
+    }
 }
 
 void remove_record(const char *district, const char *role, const char *user, int report_id) {
@@ -492,7 +576,9 @@ void add_report(const char *district, const char *role, const char *user) {
 
     // 7. Log the action
     log_action(district, role, user, "add");
-    printf("Report added successfully.\n");
+    printf("Report added successfully.");
+
+    notify_monitor(district, new_report.id);
 }
 
 void check_permissions(const char *filepath, const char *role, int req_read, int req_write, int req_exec) {
@@ -635,11 +721,13 @@ int main(int argc, char *argv[]) {
         printf("Executing ADD for district: %s (Role: %s, User: %s)\n", district, role, user);
         add_report(district, role, user);
         
-    } else if (strcmp(command, "list") == 0) {
+    } 
+    else if (strcmp(command, "list") == 0) {
         printf("Executing LIST for district: %s (Role: %s)\n", district, role);
         list_reports(district, role);
         
-    } else if (strcmp(command, "view") == 0) {
+    } 
+    else if (strcmp(command, "view") == 0) {
         if (!extra_arg1) {
             fprintf(stderr, "Error: view requires a report ID.\n");
             return 1;
@@ -647,15 +735,17 @@ int main(int argc, char *argv[]) {
         printf("Executing VIEW for district: %s, ID: %s (Role: %s)\n", district, extra_arg1, role);
         view_report(district, role, atoi(extra_arg1));
 
-    } else if (strcmp(command, "remove_report") == 0) {
+    } 
+    else if (strcmp(command, "remove_report") == 0) {
         if (!extra_arg1) {
             fprintf(stderr, "Error: remove_report requires a report ID.\n");
             return 1;
         }
-        printf("Executing REMOVE for district: %s, ID: %s (Role: %s)\n", district, extra_arg1, role);
+        printf("Executing REMOVE REPORT for district: %s, ID: %s (Role: %s)\n", district, extra_arg1, role);
         remove_record(district, role, user, atoi(extra_arg1));
 
-    } else if (strcmp(command, "update_threshold") == 0) {
+    } 
+    else if (strcmp(command, "update_threshold") == 0) {
         if (!extra_arg1) {
             fprintf(stderr, "Error: update_threshold requires a value.\n");
             return 1;
@@ -663,7 +753,8 @@ int main(int argc, char *argv[]) {
         printf("Executing UPDATE_THRESHOLD for district: %s, Value: %s (Role: %s)\n", district, extra_arg1, role);
         update_threshold(district, role, user, extra_arg1);
 
-    } else if (strcmp(command, "filter") == 0) {
+    } 
+    else if (strcmp(command, "filter") == 0) {
         if (!extra_arg1) {
             fprintf(stderr, "Error: filter requires at least one condition.\n");
             return 1;
@@ -671,7 +762,12 @@ int main(int argc, char *argv[]) {
         printf("Executing FILTER for district: %s, Condition: %s\n", district, extra_arg1);
         filter_reports(district, role, extra_arg1);
         
-    } else {
+    } 
+    else if (strcmp(command, "remove_district") == 0) {
+        printf("Executing REMOVE DISTRICT for district: %s (Role: %s)\n", district, role);
+        remove_district(district, role, user);
+    }
+    else {
         fprintf(stderr, "Error: Unknown command '%s'.\n", command);
         return 1;
     }
