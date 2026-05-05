@@ -28,6 +28,8 @@ void view_report(const char *district, const char *role, int report_id);
 void remove_record(const char *district, const char *role, const char *user, int report_id);
 void update_threshold(const char *district, const char *role, const char *user, const char *value);
 void filter_reports(const char *district, const char *role, const char *condition);
+void remove_district(const char *district, const char *role, const char *user);
+
 
 // --- AI-Assisted Filter Prototypes ---
 int parse_condition(const char *input, char *field, char *op, char *value);
@@ -37,6 +39,10 @@ int match_condition(Report *r, const char *field, const char *op, const char *va
 void check_permissions(const char *filepath, const char *role, int req_read, int req_write, int req_exec);
 void mode_to_string(mode_t mode, char *str);
 void clear_input_buffer();
+void notify_monitor(const char *district, int report_id);
+void create_file_with_perms(const char *filepath, mode_t mode);
+void init_district(const char *district);
+
 // Helper to append actions to the logged_district file
 void log_action(const char *district, const char *role, const char *user, const char *action);
 
