@@ -16,6 +16,24 @@ void handle_sigusr1(int sig) {
 }
 
 int main() {
+
+    setbuf(stdout, NULL);
+    // 0. Check if another monitor is running for hub_mon
+    FILE *check = fopen(".monitor_pid", "r");
+    if(check != NULL) {
+        int existing_pid;
+
+        if(fscanf(check, "%d", &existing_pid) == 1) {
+            char msg1[256];
+            sprintf(msg1, "[hub_mon] ERROR: Another monitor (%d) is already running.\n", existing_pid);
+            write(STDOUT_FILENO, msg1, strlen(msg1));
+            fclose(check);
+            exit(1);
+        }
+
+        fclose(check);
+    }
+
     // 1. Create/Overwrite .monitor_pid with the current Process ID
     pid_t my_pid = getpid();
     FILE *pid_file = fopen(".monitor_pid", "w");
@@ -58,7 +76,9 @@ int main() {
     }
 
     // 4. Shutdown Sequence (Only reached after SIGINT sets keep_running = 0)
-    printf("\n[Monitor] SIGINT received. Shutting down...\n");
+    const char *msg2 = "\n[Monitor] SIGINT received. Shutting down...\n";
+    write(STDOUT_FILENO, msg2, strlen(msg2));
+    fflush(stdout);
     
     // 5. Delete the hidden PID file
     if (unlink(".monitor_pid") == 0) {

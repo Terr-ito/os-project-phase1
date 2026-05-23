@@ -1,5 +1,10 @@
 // gcc -Wall city_manager.c -o city_manager
-// city_manager --role manager --user alice --add downtown
+// gcc -Wall monitor_reports.c -o monitor_reports
+// gcc -Wall city_hub.c -o city_hub
+// gcc -Wall scorer.c -o scorer
+// city_manager --role manager --user alice --add
+// city_manager --role inspector --user bob --add
+// city_manager --role manager --user alice --list
 
 #include <stdio.h>
 #include <stdlib.h>
