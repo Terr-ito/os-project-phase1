@@ -10,3 +10,8 @@ Monitor Notification: SUCCESS (Notified monitor process PID 55171).
 alice
 manager add
 Monitor Notification: SUCCESS (Notified monitor process PID 55171).
+Monitor Notification: FAILED (Monitor PID file not found. Monitor could not be informed.)
+1779547694
+alice
+manager add
+Monitor Notification: FAILED (Monitor PID file not found. Monitor could not be informed.)
